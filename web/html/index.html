@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Despiece · carga desde Excel</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --tinta:#1b2a41; --suave:#5b6577; --linea:#d8dee9; --fondo:#f5f7fa; --acento:#e8702a; --ok:#1f6b45; --error:#b3361b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, "Segoe UI", sans-serif; color:var(--tinta); background:var(--fondo); }
+  main { max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  .sub { margin: 0 0 20px; color: var(--suave); }
+  form { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:#fff; border:1px solid var(--linea); border-radius:12px; padding:16px; }
+  input[type=file] { flex:1 1 260px; }
+  button { background:var(--acento); color:#fff; border:0; border-radius:8px; padding:10px 22px; font-size:1rem; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:progress; }
+  #mensaje { min-height:1.5em; margin:12px 2px; font-weight:600; }
+  #mensaje.ok { color:var(--ok); } #mensaje.error { color:var(--error); }
+  .tabla { background:#fff; border:1px solid var(--linea); border-radius:12px; overflow:auto; }
+  table { width:100%; border-collapse:collapse; min-width:640px; }
+  th, td { padding:8px 12px; text-align:left; border-bottom:1px solid var(--linea); }
+  th { background:#eef1f6; position:sticky; top:0; font-size:.85rem; text-transform:uppercase; letter-spacing:.04em; }
+  td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
+  tfoot td { font-weight:700; background:#fafbfd; }
+  .vacio { padding:24px; text-align:center; color:var(--suave); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Despiece</h1>
+  <p class="sub">Sube el Excel del despiece: los cortes se guardan en la base de datos y se muestran abajo.</p>
+
+  <form id="formulario">
+    <label for="archivo" class="sub" style="margin:0">Archivo Excel (.xlsx)</label>
+    <input type="file" id="archivo" accept=".xlsx" required>
+    <button type="submit" id="subir">Subir</button>
+  </form>
+  <div id="mensaje" role="status" aria-live="polite"></div>
+
+  <div class="tabla">
+    <table>
+      <thead><tr>
+        <th>Almacén</th><th>Fecha</th><th>Lote</th><th>Corte</th><th class="num">Unidades</th><th class="num">Kilos</th>
+      </tr></thead>
+      <tbody id="cuerpo"></tbody>
+      <tfoot><tr><td colspan="5">Total de kilos guardados</td><td class="num" id="total">0,00</td></tr></tfoot>
+    </table>
+    <div id="vacio" class="vacio" hidden>Todavía no hay cortes guardados.</div>
+  </div>
+</main>
+
+<script>
+  const formulario = document.getElementById('formulario');
+  const entradaArchivo = document.getElementById('archivo');
+  const botonSubir = document.getElementById('subir');
+  const mensaje = document.getElementById('mensaje');
+  const cuerpo = document.getElementById('cuerpo');
+  const total = document.getElementById('total');
+  const vacio = document.getElementById('vacio');
+  const formatoKilos = new Intl.NumberFormat('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  function avisar(texto, tipo) {
+    mensaje.textContent = texto;
+    mensaje.className = tipo || '';
+  }
+
+  // Todo texto que viene de la API se escribe con textContent: nunca se interpreta como HTML.
+  function celda(fila, texto, clase) {
+    const td = document.createElement('td');
+    td.textContent = texto;
+    if (clase) td.className = clase;
+    fila.appendChild(td);
+  }
+
+  function dibujar(filas) {
+    cuerpo.replaceChildren();
+    let suma = 0;
+    for (const f of filas) {
+      const tr = document.createElement('tr');
+      celda(tr, f.almacen);
+      celda(tr, f.fecha);
+      celda(tr, f.lote_proceso);
+      celda(tr, f.producto_despiece);
+      celda(tr, String(f.unidades), 'num');
+      celda(tr, formatoKilos.format(f.kilos), 'num');
+      cuerpo.appendChild(tr);
+      suma += Number(f.kilos);
+    }
+    total.textContent = formatoKilos.format(suma);
+    vacio.hidden = filas.length > 0;
+  }
+
+  async function mensajeDeError(respuesta) {
+    if (respuesta.status === 413) return 'El archivo supera el máximo de 5 MB.';
+    try {
+      const cuerpoError = await respuesta.json();
+      if (typeof cuerpoError.detail === 'string') return cuerpoError.detail;
+    } catch (_) { /* la respuesta no era JSON */ }
+    return 'No se pudo completar la operación (error ' + respuesta.status + ').';
+  }
+
+  async function cargarLista() {
+    const respuesta = await fetch('/api/despiece');
+    if (!respuesta.ok) throw new Error(await mensajeDeError(respuesta));
+    dibujar((await respuesta.json()).filas);
+  }
+
+  formulario.addEventListener('submit', async (evento) => {
+    evento.preventDefault();
+    const archivo = entradaArchivo.files[0];
+    if (!archivo) return avisar('Elige un archivo Excel primero.', 'error');
+    botonSubir.disabled = true;
+    avisar('Subiendo…');
+    try {
+      const datos = new FormData();
+      datos.append('archivo', archivo);
+      const respuesta = await fetch('/api/despiece/cargar', { method: 'POST', body: datos });
+      if (!respuesta.ok) throw new Error(await mensajeDeError(respuesta));
+      const resultado = await respuesta.json();
+      await cargarLista();
+      avisar('Listo: se guardaron ' + resultado.guardados + ' cortes.', 'ok');
+      formulario.reset();
+    } catch (error) {
+      avisar(error.message || 'No se pudo conectar con el servidor.', 'error');
+    } finally {
+      botonSubir.disabled = false;
+    }
+  });
+
+  cargarLista().catch((error) => avisar(error.message, 'error'));
+</script>
+</body>
+</html>

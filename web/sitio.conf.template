@@ -1,0 +1,17 @@
+server {
+    listen 8080;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Responde la versión del frontend (sirve de healthcheck)
+    location = /version {
+        default_type application/json;
+        return 200 '{"servicio":"web","version":"${APP_VERSION}"}';
+    }
+
+    # El navegador solo habla con el frontend; /api/ se reenvía a la API (se quita el prefijo /api)
+    location /api/ {
+        client_max_body_size 5m;
+        proxy_pass ${API_URL};
+    }
+}
