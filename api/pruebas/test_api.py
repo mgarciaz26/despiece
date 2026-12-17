@@ -82,3 +82,30 @@ def test_un_nombre_incorrecto_da_400_y_no_guarda(cliente, archivo_real):
         assert respuesta.status_code == 400, nombre
         assert "Archivo no válido" in respuesta.json()["detail"]
     assert cliente.get("/despiece").json()["filas"] == []
+
+
+def test_salud_crea_el_esquema_y_confirma_la_base(cliente, conexion):
+    conexion.execute("DROP TABLE despiece")
+    conexion.commit()
+    respuesta = cliente.get("/salud")
+    assert respuesta.status_code == 200
+    assert respuesta.json() == {"base_datos": "ok", "tabla": "despiece", "filas": 0}
+    assert conexion.execute("SELECT count(*) AS n FROM despiece").fetchone()["n"] == 0
+
+
+def test_salud_cuenta_las_filas_guardadas(cliente, archivo_real):
+    subir(cliente, archivo_real)
+    assert cliente.get("/salud").json()["filas"] == 23
+
+
+def test_salud_sin_base_de_datos_da_503(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from aplicacion import base_datos
+    from aplicacion.principal import app
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nadie:nada@127.0.0.1:1/ninguna")
+    monkeypatch.setattr(base_datos, "INTENTOS_DE_CONEXION", 1)
+    respuesta = TestClient(app).get("/salud")
+    assert respuesta.status_code == 503
+    assert "base de datos" in respuesta.json()["detail"]

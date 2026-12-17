@@ -1,0 +1,62 @@
+name: Rollback
+
+# Vuelta atrás en un solo paso: apunta la función a una imagen anterior que sigue intacta en ECR.
+# Se lanza a mano: pestaña Actions › Rollback › Run workflow (en la rama main).
+# La base de datos no se toca: solo cambia el código que corre.
+on:
+  workflow_dispatch:
+    inputs:
+      etiqueta:
+        description: "Etiqueta anterior que ya está en ECR (ej. v7-ab12cd3)"
+        required: true
+      servicio:
+        description: "Qué servicio volver atrás"
+        type: choice
+        options: [web, api, ambos]
+        default: web
+
+jobs:
+  revertir:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Comprobar la variable del rol y resolver el prefijo de los recursos de AWS
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          PREFIJO_AWS: ${{ vars.PREFIJO_AWS }}
+        run: |
+          if [ -z "$AWS_ROLE_ARN" ]; then
+            echo "::error::Falta la variable AWS_ROLE_ARN (Settings › Secrets and variables › Actions › Variables)."; exit 1
+          fi
+          PREFIJO="$PREFIJO_AWS"
+          # Sin variable, se usa la convención del curso: el repositorio incubacion-equipo3 usa equipo3-api y equipo3-web
+          case "${GITHUB_REPOSITORY#*/}" in incubacion-equipo*) [ -n "$PREFIJO" ] || PREFIJO="${GITHUB_REPOSITORY#*/incubacion-}";; esac
+          if [ -z "$PREFIJO" ]; then
+            echo "::error::Falta la variable PREFIJO_AWS (por ejemplo equipo3): con ella se forman los nombres equipo3-api y equipo3-web."; exit 1
+          fi
+          echo "PREFIJO=$PREFIJO" >> "$GITHUB_ENV"
+      - name: Entrar a AWS con el rol del equipo (sin claves)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Entrar a ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Volver a la etiqueta indicada
+        env:
+          ETIQUETA: ${{ inputs.etiqueta }}
+          SERVICIO: ${{ inputs.servicio }}
+        run: |
+          REG="${{ steps.ecr.outputs.registry }}"
+          if [ "$SERVICIO" = "ambos" ]; then SERVICIOS="api web"; else SERVICIOS="$SERVICIO"; fi
+          for s in $SERVICIOS; do
+            # Falla aquí, antes de tocar nada, si la etiqueta no existe en ECR
+            aws ecr describe-images --repository-name "$PREFIJO-$s" --image-ids imageTag="$ETIQUETA" --query 'imageDetails[0].imageTags' --output text
+            aws lambda update-function-code --function-name "$PREFIJO-$s" --image-uri "$REG/$PREFIJO-$s:$ETIQUETA" --query LastUpdateStatus --output text
+            aws lambda wait function-updated --function-name "$PREFIJO-$s" && echo "$PREFIJO-$s de vuelta en $ETIQUETA"
+          done
+          URL=$(aws lambda get-function-url-config --function-name "$PREFIJO-web" --query FunctionUrl --output text)
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "${URL}api/version"; echo

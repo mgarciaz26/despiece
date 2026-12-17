@@ -25,6 +25,7 @@
   td.num, th.num { text-align:right; font-variant-numeric: tabular-nums; }
   tfoot td { font-weight:700; background:#fafbfd; }
   .vacio { padding:24px; text-align:center; color:var(--suave); }
+  .pie { margin:16px 2px 0; font-size:.85rem; color:var(--suave); }
 </style>
 </head>
 <body>
@@ -49,6 +50,7 @@
     </table>
     <div id="vacio" class="vacio" hidden>Todavía no hay cortes guardados.</div>
   </div>
+  <p class="pie" id="versiones">Versión: consultando…</p>
 </main>
 
 <script>
@@ -130,6 +132,17 @@
   });
 
   cargarLista().catch((error) => avisar(error.message, 'error'));
+
+  // Insignia de versión: sirve para ver en la demo qué versión corre en producción (y comprobar el rollback)
+  (async () => {
+    const pie = document.getElementById('versiones');
+    try {
+      const [web, api] = await Promise.all([fetch('/version'), fetch('/api/version')]);
+      pie.textContent = 'Versión · web ' + (await web.json()).version + ' · api ' + (await api.json()).version;
+    } catch (e) {
+      pie.textContent = 'Versión: no disponible';
+    }
+  })();
 </script>
 </body>
 </html>

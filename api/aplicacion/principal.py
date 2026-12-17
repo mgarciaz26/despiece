@@ -27,6 +27,14 @@ def version() -> dict:
     return {"servicio": "api", "version": os.environ.get("APP_VERSION", "dev")}
 
 
+@app.get("/salud")
+def salud() -> dict:
+    """Despliega el esquema (crea la tabla si falta) y confirma que la base responde: lo usa el pipeline tras desplegar."""
+    with _con_base_de_datos() as conexion:
+        filas = conexion.execute("SELECT count(*) AS n FROM despiece").fetchone()["n"]
+    return {"base_datos": "ok", "tabla": "despiece", "filas": filas}
+
+
 @app.post("/despiece/cargar")
 def cargar_despiece(archivo: UploadFile) -> dict:
     try:

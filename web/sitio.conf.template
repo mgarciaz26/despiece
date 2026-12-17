@@ -13,5 +13,16 @@ server {
     location /api/ {
         client_max_body_size 5m;
         proxy_pass ${API_URL};
+        # En AWS, API_URL es la URL https de la función de la API: Lambda exige enviar el nombre (SNI) y el Host de la función
+        proxy_ssl_server_name on;
+        proxy_set_header Host $proxy_host;
+        # En AWS la API responde con cabeceras reservadas de Lambda; si se reenvían, la URL del frontend da 502
+        proxy_hide_header x-amzn-requestid;
+        proxy_hide_header x-amzn-trace-id;
+        proxy_hide_header x-amzn-remapped-content-length;
+        proxy_hide_header x-amzn-remapped-server;
+        proxy_hide_header x-amzn-remapped-date;
+        proxy_hide_header x-amzn-remapped-connection;
+        proxy_hide_header x-amz-apigw-id;
     }
 }
