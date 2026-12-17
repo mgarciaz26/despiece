@@ -54,3 +54,110 @@ jobs:
       - name: Bajar todo
         if: always()
         run: docker compose down -v
+
+  # CD, paso 1 (Lab 6 y 7): construir las dos imágenes en paralelo y publicarlas en GHCR.
+  # La etiqueta es el número de ejecución: ese número también aparece en la insignia de la página (ci-<n>).
+  # Un PR nunca publica.
+  publicar:
+    needs: [pruebas, compose]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        servicio: [api, web]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nombre de la imagen
+        run: echo "IMAGEN=ghcr.io/${GITHUB_REPOSITORY,,}-${{ matrix.servicio }}" >> "$GITHUB_ENV"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.servicio }}
+          push: true
+          provenance: false
+          build-args: VERSION=ci-${{ github.run_number }}
+          tags: |
+            ${{ env.IMAGEN }}:${{ github.run_number }}
+            ${{ env.IMAGEN }}:latest
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+  # CD, paso 2 (Lab 7): llevar a AWS Lambda LA MISMA imagen que ya pasó las pruebas (se copia de GHCR a ECR,
+  # no se vuelve a construir). Entra a AWS con un pase temporal (OIDC): no hay claves guardadas.
+  # Los nombres de AWS (ECR y funciones) son <PREFIJO_AWS>-api y <PREFIJO_AWS>-web, por ejemplo equipo3-api.
+  # El rol de AWS (variable AWS_ROLE_ARN) debe confiar en este repositorio y en la rama main.
+  # Más adelante, para exigir aprobación, se agrega aquí «environment: produccion»; el rol de AWS tendría
+  # que confiar también en ese entorno (lo ajusta el docente).
+  desplegar:
+    needs: publicar
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+    strategy:
+      matrix:
+        servicio: [api, web]
+    steps:
+      - name: Comprobar la variable del rol y resolver el prefijo de los recursos de AWS
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          PREFIJO_AWS: ${{ vars.PREFIJO_AWS }}
+        run: |
+          if [ -z "$AWS_ROLE_ARN" ]; then
+            echo "::error::Falta la variable AWS_ROLE_ARN (Settings › Secrets and variables › Actions › Variables)."; exit 1
+          fi
+          PREFIJO="$PREFIJO_AWS"
+          # Sin variable, se usa la convención del curso: el repositorio incubacion-equipo3 usa equipo3-api y equipo3-web
+          case "${GITHUB_REPOSITORY#*/}" in incubacion-equipo*) [ -n "$PREFIJO" ] || PREFIJO="${GITHUB_REPOSITORY#*/incubacion-}";; esac
+          if [ -z "$PREFIJO" ]; then
+            echo "::error::Falta la variable PREFIJO_AWS (por ejemplo equipo3): con ella se forman los nombres equipo3-api y equipo3-web."; exit 1
+          fi
+          echo "PREFIJO=$PREFIJO" >> "$GITHUB_ENV"
+      - name: Entrar a AWS con el rol del equipo (sin claves)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Entrar a ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Copiar de GHCR a ECR la misma imagen que probó el pipeline
+        run: |
+          ORIGEN="ghcr.io/${GITHUB_REPOSITORY,,}-${{ matrix.servicio }}:${{ github.run_number }}"
+          DESTINO="${{ steps.ecr.outputs.registry }}/${PREFIJO}-${{ matrix.servicio }}:v${{ github.run_number }}-${GITHUB_SHA::7}"
+          docker pull "$ORIGEN"
+          docker tag "$ORIGEN" "$DESTINO"
+          docker push "$DESTINO"
+          echo "FUNCION=${PREFIJO}-${{ matrix.servicio }}" >> "$GITHUB_ENV"
+          echo "DESTINO=$DESTINO" >> "$GITHUB_ENV"
+      - name: Desplegar en Lambda
+        run: |
+          aws lambda update-function-code --function-name "$FUNCION" --image-uri "$DESTINO" --query LastUpdateStatus --output text
+          aws lambda wait function-updated --function-name "$FUNCION"
+      - name: Desplegar el esquema de la base de datos (RDS) y comprobarla
+        if: matrix.servicio == 'api'
+        run: |
+          # GitHub no llega a la RDS (red privada): la API, ya desplegada, crea la tabla si falta y confirma la conexión
+          URL=$(aws lambda get-function-url-config --function-name "$FUNCION" --query FunctionUrl --output text)
+          curl -fsS --retry 6 --retry-delay 10 --retry-all-errors "${URL}salud" | tee /dev/stderr | grep -q '"base_datos":"ok"'
+      - name: Prueba de humo en la nube
+        run: |
+          URL=$(aws lambda get-function-url-config --function-name "$FUNCION" --query FunctionUrl --output text)
+          # El frontend se prueba por /api/version (recorre frontend → API); la API, por /version
+          RUTA=$([ '${{ matrix.servicio }}' = web ] && echo api/version || echo version)
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "${URL}${RUTA}"; echo
+          # Además, el propio servicio debe decir que corre esta ejecución
+          curl -fsS --retry 6 --retry-delay 5 --retry-all-errors "${URL}version" | tee /dev/stderr | grep -q "ci-${{ github.run_number }}"

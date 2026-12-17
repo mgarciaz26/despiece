@@ -1,5 +1,9 @@
 # API de despiece: Python slim, dependencias en su propia capa para aprovechar la caché
 FROM python:3.12-slim
+# Adaptador de AWS Lambda: en Docker no hace nada; en Lambda traduce las peticiones a HTTP normal
+COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0 /lambda-adapter /opt/extensions/lambda-adapter
+# Puerto de la API y ruta con la que Lambda sabe que está lista
+ENV AWS_LWA_PORT=8000 AWS_LWA_READINESS_CHECK_PATH=/version
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
 COPY requirements.txt .
